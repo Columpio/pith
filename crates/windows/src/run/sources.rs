@@ -9,13 +9,13 @@ use super::slot::Slot;
 use super::{App, Inbound};
 use crate::settings::{SourceLine, SourcesView};
 use crate::sources::{self as fetch, Gateway, Live, Pull};
+use crate::system::clock::DAY;
 use crate::system::vault::DpapiVault;
 
 const SOURCES_FILE: &str = "sources.bin";
 const CALENDAR_EVERY: Duration = Duration::from_secs(30 * 60);
 const MAIL_EVERY: Duration = Duration::from_secs(15 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
-const DAY: i64 = 86_400;
 const AGE_CHECK_EVERY: Duration = Duration::from_secs(30);
 const READING: &str = "Reading now.";
 const NOT_SAVED: &str = "Connected sources could not be saved.";
@@ -95,6 +95,10 @@ impl Linked {
             gateway: gateway.unwrap_or_else(|| Arc::new(Live)),
             aged_at: Instant::now(),
         }
+    }
+
+    pub fn expire_copies(&self) {
+        self.store.expire_copies();
     }
 
     fn forget_kind(&mut self, kind: SourceKind, link_too: bool) -> Result<(), String> {
@@ -234,7 +238,7 @@ impl App {
                 self.stop_waiting(kind);
             }
             let due = self.linked.due.get(&kind).is_some_and(|at| *at <= now);
-            let usable = self.engine.config().uses_source(kind);
+            let usable = self.engine.config().uses_source(kind) && self.linked.store.is_some();
             let free =
                 !self.linked.busy.contains_key(&kind) && !self.linked.hung.contains_key(&kind);
             if due && usable && free {

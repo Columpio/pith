@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use pith_core::{
     Embed, Event, Memory, MemoryItem, MemoryStore, Note, Setting, Sources, Transfer, age_text,
@@ -44,12 +44,14 @@ fn open_store(path: &Path) -> Result<MemoryStore, String> {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    crate::sources::now().unsigned_abs()
 }
 
 impl Memories {
+    pub fn expire_copies(&self) {
+        self.store.expire_copies();
+    }
+
     pub fn open(data_dir: Option<&Path>) -> Self {
         let store = Slot::open(
             data_dir.map(|dir| dir.join(MEMORY_FILE)),

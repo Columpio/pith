@@ -22,8 +22,8 @@ use super::recorder::{Recorded, interpret};
 use super::slider::{self, TBM_GETPOS};
 use super::view::{draw_item, paint_page};
 use super::{Overview, UiEvent, emit, picker, scrollbar};
-use crate::control::messages::{WM_CLICKED, WM_RECORDED, WM_RELAYOUT};
 use crate::overlay::set_capture_exclusion;
+use crate::settings::messages::{WM_CLICKED, WM_RECORDED, WM_RELAYOUT};
 use crate::system::appearance::{animations_enabled, is_animation_change};
 use crate::system::wide::wide;
 use crate::ui::field;
@@ -326,7 +326,9 @@ fn save_about(window: HWND) {
 
 fn save_calendar(window: HWND) {
     let link = field::text(field_control(window, Field::Calendar));
-    set_field_text(window, Field::Calendar, "");
+    if pith_core::parse_link(&link).is_ok() {
+        set_field_text(window, Field::Calendar, "");
+    }
     dispatch(window, UiEvent::SetCalendar(link));
 }
 

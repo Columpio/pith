@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use unicode_segmentation::UnicodeSegmentation;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -19,8 +21,8 @@ use super::{AskEvent, MAX_ROWS, Model, Row, clear, emit, install, read, update};
 use crate::overlay::set_capture_exclusion;
 use crate::system::wide::wide;
 use crate::ui::{
-    self, BASE_DPI, Canvas, Corner, FOCUS_RING, Look, Parent, RADIUS_CONTROL, Rgb, Role, STROKE,
-    Scale, Surface, Text, Theme, Tone, height, measure, paint_backdrop, rect, width,
+    self, BASE_DPI, Canvas, Look, Parent, Rgb, Role, Scale, Surface, Text, Theme, Tone, height,
+    measure, paint_backdrop, rect, width,
 };
 
 const CLASS: PCWSTR = w!("PithAsk");
@@ -57,32 +59,10 @@ fn surface(model: &Model) -> Surface {
     }
 }
 
-fn paint_field(canvas: &Canvas, model: &Model, layout: &Layout, focused: bool) {
-    let palette = &model.theme.palette;
-    let shape = canvas.shape(layout.field, Corner::Control);
-    canvas.fill_shape(shape, palette.field);
-    canvas.stroke_shape(shape, palette.stroke_strong, model.scale.px(STROKE));
-    if !focused {
-        return;
-    }
-    let thickness = model.scale.px(FOCUS_RING);
-    let reach = model.scale.px(RADIUS_CONTROL);
-    let field = layout.field;
-    canvas.fill(
-        rect(
-            field.left + reach,
-            field.bottom - thickness,
-            width(field) - 2 * reach,
-            thickness,
-        ),
-        palette.accent.base,
-    );
-}
-
 fn paint_page(canvas: &Canvas, model: &Model, layout: &Layout, focused: bool) {
     let palette = &model.theme.palette;
     canvas.clear(palette.page);
-    paint_field(canvas, model, layout, focused);
+    ui::field::paint_frame(canvas, &model.theme, model.scale, layout.field, focused);
 }
 
 fn paint_client(window: HWND, hdc: HDC) {
@@ -489,10 +469,16 @@ fn centre_on(window: HWND, anchor: HWND) {
     }
 }
 
+thread_local! {
+    static COM_READY: Cell<bool> = const { Cell::new(false) };
+}
+
 fn name_edit(edit: HWND, name: &str) {
     let name = wide(name);
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if !COM_READY.with(|ready| ready.replace(true)) {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
         if let Ok(services) =
             CoCreateInstance::<_, IAccPropServices>(&CAccPropServices, None, CLSCTX_INPROC_SERVER)
         {
@@ -526,6 +512,20 @@ impl AskWindow {
                 Some(instance),
                 None,
             )?;
+            Self::populate(hwnd, instance, near, status, hidden).inspect_err(|_| {
+                let _ = DestroyWindow(hwnd);
+            })
+        }
+    }
+
+    fn populate(
+        hwnd: HWND,
+        instance: HINSTANCE,
+        near: HWND,
+        status: &str,
+        hidden: bool,
+    ) -> windows::core::Result<Self> {
+        unsafe {
             set_capture_exclusion(hwnd, hidden);
             let theme = Theme::detect();
             ui::apply_chrome(hwnd, &theme);
