@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pith_core::{BASE_DPI, Point, Rect, Scale, Size};
 
-use crate::overlay::Monitor;
+use crate::overlay::{Monitor, nearest};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -36,12 +36,6 @@ impl Default for Space {
     }
 }
 
-fn distance_to(area: Rect, x: i32, y: i32) -> i64 {
-    let dx = (area.x - x).max(0).max(x - (area.x + area.width));
-    let dy = (area.y - y).max(0).max(y - (area.y + area.height));
-    i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
-}
-
 impl Space {
     pub fn from_screens(screens: &[ScreenInfo]) -> Self {
         let Some(primary) = screens.first() else {
@@ -64,10 +58,6 @@ impl Space {
         }
     }
 
-    pub fn factor(&self) -> f64 {
-        self.factor
-    }
-
     pub fn pixels(&self, area: Area) -> Rect {
         let scaled = |value: f64| (value * self.factor).round() as i32;
         Rect {
@@ -83,12 +73,11 @@ impl Space {
     }
 
     pub fn nearest(&self, target: Rect) -> Option<Monitor> {
-        let (x, y) = (target.x + target.width / 2, target.y + target.height / 2);
         let scale = Scale((f64::from(BASE_DPI) * self.factor).round() as u32);
-        self.works()
-            .into_iter()
-            .min_by_key(|work| distance_to(*work, x, y))
-            .map(|work| Monitor { work, scale })
+        nearest(
+            self.works().into_iter().map(|work| Monitor { work, scale }),
+            target,
+        )
     }
 
     pub fn cocoa_frame(&self, at: Point, size: Size) -> Area {
