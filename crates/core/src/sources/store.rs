@@ -2,17 +2,16 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Kind, MAX_ENTRIES, RETENTION_DAYS};
+use super::link::MAX_LINK_CHARS;
+use super::{DAY, Entry, Kind, MAX_ENTRIES, RETENTION_DAYS};
 use crate::config::stored::{
     ASIDE_KEPT, FUTURE_SLACK, erase_owned, expire_asides, open_sealed, remove_asides, remove_live,
-    write_private,
+    save_sealed,
 };
 use crate::style::Vault;
 
 const VERSION: u32 = 1;
 const MAX_BYTES: usize = 384 * 1024;
-const MAX_LINK_CHARS: usize = 2048;
-const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Serialize, Deserialize)]
 struct Document {
@@ -164,14 +163,13 @@ impl SourceStore {
         };
         let text =
             toml_edit::ser::to_string_pretty(&document).map_err(|error| error.to_string())?;
-        let sealed = self.vault.seal(text.as_bytes())?;
-        write_private(&self.path, &sealed).map_err(|error| error.to_string())?;
+        save_sealed(&self.path, self.vault.as_ref(), &text)?;
         self.dirty = false;
         Ok(())
     }
 
     fn trim(&mut self, now: u64) {
-        let stale = now.saturating_sub(RETENTION_DAYS.unsigned_abs() * DAY);
+        let stale = now.saturating_sub((RETENTION_DAYS * DAY).unsigned_abs());
         let ahead = now.saturating_add(FUTURE_SLACK.as_secs());
         let current = |at: u64| (stale..=ahead).contains(&at);
         let kinds: Vec<Kind> = self
