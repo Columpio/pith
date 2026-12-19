@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use pith_core::{
     AFTER_CHARS, Config, FieldParts, FieldSnapshot, NearbyCache, SelectOutcome, Surrounding,
-    is_private_title, is_redacted, is_rtl, log_once, only_closers_after, place,
+    TextStyle, is_private_title, is_redacted, is_rtl, log_once, only_closers_after, place,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::System::Com::{
@@ -27,6 +27,7 @@ use crate::field::engage;
 use crate::field::faults::Faults;
 use crate::field::language::input_language;
 use crate::field::nearby;
+use crate::field::scintilla;
 use crate::system::instance::blocked_by_rights;
 use crate::system::monitor::{monitor_dpi, rect_of, work_areas};
 use crate::system::process::{process_name, window_pid, window_title};
@@ -316,10 +317,63 @@ fn serve(
     }
 }
 
+#[derive(Clone)]
 struct Target {
     element: IUIAutomationElement,
     root: HWND,
     foreground: Option<HWND>,
+}
+
+fn scintilla_snapshot(
+    target: &Target,
+    config: &Config,
+    app: Option<String>,
+    nearby: &mut NearbyCache,
+) -> Option<FieldSnapshot> {
+    let hwnd = scintilla::focused(target.root)?;
+    let caret = scintilla::caret(hwnd)?;
+    let is_password = unsafe { target.element.CurrentIsPassword() }
+        .map(|value| value.as_bool())
+        .unwrap_or(true);
+    let surrounding = if is_redacted(config, app.as_deref(), is_password) {
+        None
+    } else {
+        let document = scintilla::Document::read(hwnd)?;
+        let text = document.text();
+        let offset = document.offset(caret.position)?;
+        let before_all = &text[..offset];
+        let before_start = before_all
+            .char_indices()
+            .rev()
+            .nth(config.lookback_chars().saturating_sub(1))
+            .map_or(0, |(start, _)| start);
+        Some(Surrounding {
+            before: before_all[before_start..].to_string(),
+            after: text[offset..].chars().take(AFTER_CHARS).collect(),
+        })
+    };
+    let caret_area = scintilla::caret_rect(hwnd, caret.position)?;
+    let title = window_title(target.root);
+    nearby.clear();
+    log_once("using Scintilla cursor support for focused editor controls");
+    Some(FieldSnapshot::from_parts(
+        config,
+        FieldParts {
+            field_id: scintilla::field_id(hwnd),
+            app,
+            window_title: title.clone(),
+            surrounding,
+            has_selection: caret.position != caret.anchor,
+            is_password,
+            composing: false,
+            private_window: config.uses_memory() && is_private_title(&title),
+            language: input_language(target.root),
+            placement: place(Some(caret_area), scintilla::bounds(hwnd), &work_areas()),
+            style: TextStyle::default(),
+            after_color: None,
+            nearby: Vec::new(),
+        },
+    ))
 }
 
 fn target(automation: &IUIAutomation, source: Source) -> Result<Target> {
@@ -389,22 +443,37 @@ fn field_target(automation: &IUIAutomation, source: Source, field_id: u64) -> Op
     (runtime_id(&target.element) == field_id).then_some(target)
 }
 
+fn focused_editor(automation: &IUIAutomation, source: Source, field_id: u64) -> Option<HWND> {
+    if !matches!(source, Source::Focused) {
+        return None;
+    }
+    let root = target(automation, source).ok()?.root;
+    scintilla::focused(root).filter(|editor| scintilla::field_id(*editor) == field_id)
+}
+
 fn select(automation: &IUIAutomation, source: Source, selection: Selection) {
     let Selection {
         field_id,
         text,
         done,
     } = selection;
-    let outcome = field_target(automation, source, field_id)
-        .map_or(SelectOutcome::Lost, |target| {
-            select_before_caret(&target.element, &text)
-        });
+    let outcome = if let Some(target) = field_target(automation, source, field_id) {
+        select_before_caret(&target.element, &text)
+    } else if let Some(editor) = focused_editor(automation, source, field_id)
+        && scintilla::select_before_caret(editor, &text).is_some()
+    {
+        SelectOutcome::Selected { field_id, text }
+    } else {
+        SelectOutcome::Lost
+    };
     done(outcome);
 }
 
 fn collapse(automation: &IUIAutomation, source: Source, field_id: u64, text: &str) {
     if let Some(target) = field_target(automation, source, field_id) {
         let _ = collapse_selection(&target.element, text);
+    } else if let Some(editor) = focused_editor(automation, source, field_id) {
+        let _ = scintilla::collapse_selection(editor, text);
     }
 }
 
@@ -453,8 +522,13 @@ fn read(
                 foreground,
             },
             caret,
-        )) = text_target(automation, source, focused)?
+        )) = text_target(automation, source, focused.clone())?
         else {
+            if matches!(source, Source::Focused)
+                && let Some(snapshot) = scintilla_snapshot(&focused, config, app.clone(), nearby)
+            {
+                return Ok(Some(snapshot));
+            }
             log_once(&format!(
                 "not reading {label}: the focused control has no text caret in UI Automation (normal while focus is not in a text box)"
             ));
