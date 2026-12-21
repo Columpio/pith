@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Item, Kind, MAX_BYTES, MAX_ITEMS, Note, RETENTION, SAVED_PER_WINDOW};
 use crate::Config;
-use crate::config::stored::{
-    ASIDE_KEPT, erase_owned, expire_asides, open_sealed, owns, remove_asides, save_sealed,
+use crate::files::{
+    ASIDE_KEPT, check_version, erase_owned, expire_asides, lenient, open_sealed, owns,
+    remove_asides, save_sealed,
 };
 use crate::log::log;
-use crate::style::Vault;
+use crate::vault::Vault;
 
 const VERSION: u32 = 1;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -17,9 +18,9 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 #[derive(Serialize, Deserialize)]
 struct Document {
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     item: Vec<Item>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     gone: Vec<Gone>,
 }
 
@@ -50,9 +51,7 @@ pub struct MemoryStore {
 
 fn parse(source: &str) -> Result<Document, String> {
     let document: Document = toml_edit::de::from_str(source).map_err(|error| error.to_string())?;
-    if document.version != VERSION {
-        return Err(format!("unknown memory version {}", document.version));
-    }
+    check_version(document.version, VERSION, "memory")?;
     Ok(document)
 }
 

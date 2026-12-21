@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use super::stored::{patch, read, write_atomically};
+use super::patch::{patch, read};
 use super::{MAX_GHOST_OPACITY, MIN_GHOST_OPACITY};
+use crate::files::{exclusive, write_atomically_held};
 use crate::input::keybind::ensure_bindable;
 use crate::sources::Kind;
 use crate::{
@@ -241,13 +242,25 @@ impl Setting {
         }
         let mut next = config.clone();
         self.apply(&mut next);
-        next.validate()?;
+        self.verified(next)?;
         Ok(self)
     }
 
+    fn verified(&self, next: Config) -> Result<Config, String> {
+        let next = next.valid()?;
+        match self {
+            Self::ModelPath(Some(_)) => next.ensure_model_file(),
+            _ => Ok(next),
+        }
+    }
+
     pub fn persist(&self, path: &Path, apps: &'static AppCatalog) -> Result<(), String> {
+        exclusive(|| self.persist_held(path, apps))
+    }
+
+    fn persist_held(&self, path: &Path, apps: &'static AppCatalog) -> Result<(), String> {
         let source = read(path)?.unwrap_or_default();
-        let recovered = Config::recover(&source, apps);
+        let recovered = Config::recover_unchecked(&source, apps);
         if let Some(reason) = &recovered.unreadable {
             return Err(format!(
                 "config.toml could not be read ({reason}), so nothing was saved"
@@ -261,12 +274,12 @@ impl Setting {
         let before = recovered.config;
         let mut after = before.clone();
         self.apply(&mut after);
-        after.clone().validate()?;
+        self.verified(after.clone())?;
         let text = patch(&source, &before, &after)?;
         if text == source {
             return Ok(());
         }
-        write_atomically(path, &text).map_err(|error| error.to_string())
+        write_atomically_held(path, &text).map_err(|error| error.to_string())
     }
 }
 
@@ -304,6 +317,7 @@ impl Config {
 mod tests {
     use super::*;
     use crate::Chord;
+    use crate::files::write_atomically;
 
     #[test]
     fn inference_runtime_round_trips_and_changes_the_local_backend() {

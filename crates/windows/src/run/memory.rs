@@ -10,10 +10,10 @@ use pith_core::{
 use pith_infer::{EMBEDDER_FOLDER, StaticEmbedder, download_embedder};
 
 use super::fetch::Fetch;
-use super::slot::Slot;
+use super::store_slot::StoreSlot;
 use super::{App, Inbound};
+use crate::host::vault::DpapiVault;
 use crate::settings::{MeaningView, MemoryLine, MemoryView};
-use crate::system::vault::DpapiVault;
 
 const MEMORY_FILE: &str = "memory.bin";
 const SAVE_EVERY: Duration = Duration::from_secs(120);
@@ -31,7 +31,7 @@ pub enum Meaning {
 }
 
 pub struct Memories {
-    store: Slot<MemoryStore>,
+    store: StoreSlot<MemoryStore>,
     memory: Arc<Memory>,
     meaning: Option<Meaning>,
     fetch: Fetch,
@@ -53,7 +53,7 @@ impl Memories {
     }
 
     pub fn open(data_dir: Option<&Path>) -> Self {
-        let store = Slot::open(
+        let store = StoreSlot::open(
             data_dir.map(|dir| dir.join(MEMORY_FILE)),
             "memory",
             open_store,
@@ -203,6 +203,9 @@ impl App {
 
     pub(super) fn forget_excluded_memory(&mut self) {
         let config = self.prefs.saved().clone();
+        if !config.uses_memory() {
+            self.presenter.standing.clear_recollection();
+        }
         self.edit_memory(|store| store.forget_excluded(&config));
     }
 
@@ -228,6 +231,7 @@ impl App {
     }
 
     pub(super) fn forget_all_memory(&mut self) {
+        self.presenter.standing.clear_recollection();
         if let Err(error) = self.memories.store.erase(MemoryStore::erase) {
             log(&format!("memory not erased: {error}"));
             self.presenter.notify("Memory could not be fully erased.");

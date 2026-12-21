@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::accessible::provider_for;
+use crate::host::wide::wide;
 use crate::settings::messages::WM_SLIDE_TO;
-use crate::system::wide::wide;
 use crate::ui::{
     BASE_DPI, Scale, arrow_cursor, begin_paint, client_rect, erase_as_parent_says, height,
     register_class, request_draw, slider_fraction_at, track_hover, width, window_class,
@@ -180,8 +180,11 @@ unsafe extern "system" fn procedure(
             notify(hwnd, RELEASED);
         }
         WM_SETTEXT => {
-            let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
-            store(hwnd, |track| track.name = name);
+            if lparam.0 != 0 {
+                let name =
+                    unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
+                store(hwnd, |track| track.name = name);
+            }
             return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
         }
         WM_LBUTTONDOWN => press(hwnd, lparam),

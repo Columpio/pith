@@ -7,8 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{App, TIMER_ASK_FOCUS};
 use crate::ask::{AskEvent, AskWindow, MAX_ROWS, Row};
 use crate::field::glance::{Look, look_now};
+use crate::host::process::{process_name, window_pid};
 use crate::input::clipboard::copy;
-use crate::system::process::{process_name, window_pid};
 
 const REFUSED: &str = "Pith does not read this window.";
 const WITHHELD: &str = "Pith does not read or search from this window.";
@@ -96,8 +96,7 @@ impl App {
         );
         let pressed_on = if target.is_some() { 0 } else { front };
         let started = std::thread::Builder::new().spawn(move || {
-            let read = std::panic::catch_unwind(|| look_now(source, &config, target));
-            let (look, window) = read.unwrap_or((Look::Failed, 0));
+            let (look, window) = look_now(source, &config, target);
             inbox.post(super::Inbound::AskRead(look, window, pressed_on));
         });
         if started.is_err() {
@@ -230,7 +229,7 @@ impl App {
             return;
         };
         let mut hits = match &asking.screen {
-            Screen::Read(glimpse) => self.engine.ask(question, Some(glimpse.clone())),
+            Screen::Read(glimpse) => self.engine.ask(question, glimpse.clone()),
             Screen::Unread | Screen::Withheld => Vec::new(),
         };
         hits.truncate(MAX_ROWS);

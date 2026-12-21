@@ -3,12 +3,12 @@ use pith_infer::UpdateCheck;
 
 use super::App;
 use super::confirm::Confirm;
+use crate::host::open::{open_path, open_target};
+use crate::host::registry;
+use crate::host::rival;
 use crate::settings::{UiEvent, take_events};
-use crate::system::registry;
-use crate::system::rival;
-use crate::system::shell::{open_path, open_target};
-use crate::system::update::Update;
 use crate::tray::TrayEvent;
+use crate::tray::update::Update;
 
 impl App {
     pub(super) fn ui_events(&mut self) -> bool {
@@ -51,6 +51,7 @@ impl App {
                 if let Err(error) = registry::set_start_with_windows(enabled) {
                     log(&format!("start with Windows not changed: {error}"));
                 }
+                self.presenter.forget_disk();
                 self.presenter.refresh_settings(&self.prefs);
             }
             UiEvent::ResetStats => self.reset_stats(),

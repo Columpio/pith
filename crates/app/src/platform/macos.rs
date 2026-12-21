@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use directories::BaseDirs;
 use pith_core::{Config, Diagnostics, Observer, init_log, log, log_panics};
 use pith_macos::{Launch, hardware, os_name, run, single_instance};
-use pith_shell::mac::APPS;
+use pith_shell::macos::APPS;
 use pith_shell::{Inbound, Inbox, InsertPolicy, LaunchAgent, Start};
 
 use crate::setup::{Cli, Extra, Paths, Roots, WorkerMessage, load_config, recommend, spawn_worker};
@@ -77,16 +77,17 @@ fn start() -> Result<(), String> {
     }
     let roots = Roots::resolve(|_| false)?;
     let paths = Paths::of(&roots);
+    let (inbox, receiver) = Inbox::channel();
+    let instance = single_instance(&roots.data.join(SOCKET), inbox.clone())
+        .map_err(|error| format!("single instance: {error}"));
+    if matches!(instance, Ok(None)) {
+        eprintln!("another instance is running, asked it to open its settings");
+        return Ok(());
+    }
     init_log(&paths.log);
     log_panics();
+    let _instance = instance?;
     let config = load_config(&paths.config, &cli, &APPS)?;
-    let (inbox, receiver) = Inbox::channel();
-    let Some(_instance) = single_instance(&roots.data.join(SOCKET), inbox.clone())
-        .map_err(|error| format!("single instance: {error}"))?
-    else {
-        log("another instance is running, asked it to open its settings");
-        return Ok(());
-    };
     let recommended = recommend(hardware());
     let start = if cli.has(OPEN_SETTINGS) {
         Start::Home

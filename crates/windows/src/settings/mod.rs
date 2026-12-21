@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, IsIconic, IsWindow, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
 };
 
+use crate::host::rival::Rival;
 use crate::overlay::set_capture_exclusion;
-use crate::system::rival::Rival;
 
 pub use page::Page;
 
@@ -208,9 +208,11 @@ impl SettingsWindow {
         overview: &Overview,
     ) -> windows::core::Result<Self> {
         let hwnd = window::create(config, recommended, overview)?;
+        let hidden =
+            set_capture_exclusion(hwnd, config.hide_from_capture) && config.hide_from_capture;
         Ok(Self {
             hwnd,
-            hidden_from_capture: Cell::new(config.hide_from_capture),
+            hidden_from_capture: Cell::new(hidden),
         })
     }
 

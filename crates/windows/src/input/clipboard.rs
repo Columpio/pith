@@ -33,9 +33,9 @@ use windows::core::{PCWSTR, w};
 
 use crate::apps::trims_pasted_space;
 use crate::field::caret::gui_thread_info;
+use crate::host::process::{process_name, window_pid, window_title};
+use crate::host::wide::wide;
 use crate::input::keys::{modifiers_released, send_typed_then_chord};
-use crate::system::process::{process_name, window_pid, window_title};
-use crate::system::wide::wide;
 use crate::ui;
 
 const MODIFIER_WAIT: Duration = Duration::from_secs(2);
@@ -45,9 +45,13 @@ const POLL: Duration = Duration::from_millis(5);
 const IDLE: Duration = Duration::from_secs(3600);
 const OPEN_TRIES: u32 = 100;
 const SAVE_BUDGET: usize = 64 << 20;
+const SAVE_TIME: Duration = Duration::from_secs(1);
 const HANDLE_FORMATS: std::ops::RangeInclusive<u32> = 0x200..=0x3FF;
 const WAKE: u32 = WM_APP;
+#[cfg(feature = "testing")]
 static REFUSE_NEXT_OFFER: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static WORKER: OnceLock<Worker> = OnceLock::new();
 const OWNER_CLASS: PCWSTR = w!("PithPasteOwner");
 const PRIVACY_FORMATS: [&str; 3] = [
     "ExcludeClipboardContentFromMonitorProcessing",
@@ -164,47 +168,69 @@ impl Piece {
     }
 }
 
-fn read_metafile(handle: HANDLE) -> Option<Piece> {
+enum Read {
+    Piece(Piece),
+    Nothing,
+    Unsaveable,
+}
+
+fn read_metafile(handle: HANDLE, room: usize) -> Read {
     let metafile = HENHMETAFILE(handle.0);
     unsafe {
         let size = GetEnhMetaFileBits(metafile, None) as usize;
+        if size == 0 || size > room {
+            return Read::Unsaveable;
+        }
         let mut data = vec![0u8; size];
-        (size > 0 && GetEnhMetaFileBits(metafile, Some(&mut data)) as usize == size)
-            .then_some(Piece::Metafile(data))
+        if GetEnhMetaFileBits(metafile, Some(&mut data)) as usize == size {
+            Read::Piece(Piece::Metafile(data))
+        } else {
+            Read::Unsaveable
+        }
     }
 }
 
-fn read_bytes(format: u32, handle: HANDLE) -> Option<Piece> {
+fn read_bytes(format: u32, handle: HANDLE, room: usize) -> Read {
     let global = HGLOBAL(handle.0);
     unsafe {
         let pointer = GlobalLock(global);
         if pointer.is_null() {
-            return None;
+            return Read::Unsaveable;
         }
         let size = GlobalSize(global);
-        let data = std::slice::from_raw_parts(pointer as *const u8, size).to_vec();
+        let read = match size {
+            0 => Read::Nothing,
+            size if size > room => Read::Unsaveable,
+            size => Read::Piece(Piece::Bytes(
+                format,
+                std::slice::from_raw_parts(pointer as *const u8, size).to_vec(),
+            )),
+        };
         let _ = GlobalUnlock(global);
-        (size > 0).then_some(Piece::Bytes(format, data))
+        read
     }
 }
 
-fn read(format: u32) -> Option<Piece> {
+fn read(format: u32, room: usize) -> Read {
     if HANDLE_FORMATS.contains(&format) {
-        return None;
+        return Read::Unsaveable;
     }
-    let handle = unsafe { GetClipboardData(format) }.ok()?;
+    let Ok(handle) = (unsafe { GetClipboardData(format) }) else {
+        return Read::Nothing;
+    };
     if format == id(CF_ENHMETAFILE) {
-        read_metafile(handle)
+        read_metafile(handle, room)
     } else {
-        read_bytes(format, handle)
+        read_bytes(format, handle, room)
     }
 }
 
 fn read_all() -> Option<Vec<Piece>> {
     let skipped = rebuilt_by_system();
+    let started = Instant::now();
     let mut pieces = Vec::new();
     let mut seen = 0;
-    let mut size = 0;
+    let mut room = SAVE_BUDGET;
     let mut format = 0;
     loop {
         format = unsafe { EnumClipboardFormats(format) };
@@ -214,13 +240,17 @@ fn read_all() -> Option<Vec<Piece>> {
         if skipped.contains(&format) {
             continue;
         }
+        if started.elapsed() > SAVE_TIME {
+            return None;
+        }
         seen += 1;
-        if let Some(piece) = read(format) {
-            size += piece.len();
-            if size > SAVE_BUDGET {
-                return None;
+        match read(format, room) {
+            Read::Piece(piece) => {
+                room -= piece.len();
+                pieces.push(piece);
             }
-            pieces.push(piece);
+            Read::Nothing => {}
+            Read::Unsaveable => return None,
         }
     }
     (seen == 0 || !pieces.is_empty()).then_some(pieces)
@@ -285,9 +315,20 @@ fn unicode_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(feature = "testing")]
 #[doc(hidden)]
 pub fn fail_next_offer() {
     REFUSE_NEXT_OFFER.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "testing")]
+fn offer_refused() -> bool {
+    REFUSE_NEXT_OFFER.swap(false, Ordering::SeqCst)
+}
+
+#[cfg(not(feature = "testing"))]
+fn offer_refused() -> bool {
+    false
 }
 
 pub fn copy(text: &str) -> bool {
@@ -333,7 +374,7 @@ fn offer(text: &str, basis: Basis) -> bool {
         return false;
     }
     empty();
-    if !REFUSE_NEXT_OFFER.swap(false, Ordering::SeqCst) {
+    if !offer_refused() {
         unsafe {
             let _ = SetClipboardData(id(CF_UNICODETEXT), None);
         }
@@ -414,12 +455,15 @@ impl Trigger {
         }
     }
 
-    fn fire(self, typed: &str) {
+    fn fire(self, typed: &str) -> bool {
         match self {
             Trigger::Chord => send_typed_then_chord(typed, &[VK_CONTROL], VK_V),
-            Trigger::Message(hwnd) => unsafe {
-                SendMessageW(HWND(hwnd as _), WM_PASTE, None, None);
-            },
+            Trigger::Message(hwnd) => {
+                unsafe {
+                    SendMessageW(HWND(hwnd as _), WM_PASTE, None, None);
+                }
+                true
+            }
         }
     }
 }
@@ -530,15 +574,14 @@ fn deliver(job: &Job, held: &mut Option<Vec<Piece>>) -> bool {
         *held = Some(pieces);
         Basis::Sequence(sequence)
     };
-    if !offer(pasted, basis) {
+    if !offer(pasted, basis) || !job.aimed_at_the_same_place() {
         return false;
     }
     OFFER.with(|offer| {
         offer.target.set(job.target_pid());
         offer.armed.set(true);
     });
-    job.trigger.fire(typed);
-    true
+    job.trigger.fire(typed)
 }
 
 fn burst(first: Job, queue: &Queue) {
@@ -589,7 +632,12 @@ fn serve(queue: Queue, window: Sender<isize>) {
     let _ = window.send(owner.0 as isize);
     loop {
         pump(IDLE, IDLE, || has_job(&queue));
-        while let Some(job) = next_job(&queue) {
+        loop {
+            RUNNING.store(true, Ordering::SeqCst);
+            let Some(job) = next_job(&queue) else {
+                RUNNING.store(false, Ordering::SeqCst);
+                break;
+            };
             burst(job, &queue);
         }
     }
@@ -601,7 +649,6 @@ struct Worker {
 }
 
 fn worker() -> &'static Worker {
-    static WORKER: OnceLock<Worker> = OnceLock::new();
     WORKER.get_or_init(|| {
         let queue = Queue::default();
         let (sender, receiver) = channel();
@@ -626,6 +673,16 @@ fn enqueue(job: Job) {
     drop(jobs);
     unsafe {
         let _ = PostMessageW(Some(HWND(worker.window as _)), WAKE, WPARAM(0), LPARAM(0));
+    }
+}
+
+pub fn finish(limit: Duration) {
+    let Some(worker) = WORKER.get() else {
+        return;
+    };
+    let deadline = Instant::now() + limit;
+    while (RUNNING.load(Ordering::SeqCst) || has_job(&worker.queue)) && Instant::now() < deadline {
+        std::thread::sleep(POLL);
     }
 }
 

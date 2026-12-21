@@ -17,8 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::field::reader;
+use crate::host::wide::wide;
 use crate::overlay::set_capture_exclusion;
-use crate::system::wide::wide;
 
 pub(crate) use layout::KEYS_NOTE;
 pub use step::{Event, Step};
@@ -210,7 +210,6 @@ impl Drop for Onboarding {
         unsafe {
             let _ = DestroyWindow(self.controls.window);
         }
-        window::release_font();
     }
 }
 
@@ -400,7 +399,7 @@ mod tests {
         for dpi in [96, 144, 192] {
             let scale = Scale(dpi);
             let limit =
-                scale.px(SCREEN_HEIGHT - TASKBAR_HEIGHT) * window::SCREEN_SHARE_PERCENT / 100;
+                scale.px(SCREEN_HEIGHT - TASKBAR_HEIGHT) * crate::ui::SCREEN_SHARE_PERCENT / 100;
             for step in steps() {
                 let model = Model {
                     theme: Theme::detect(),

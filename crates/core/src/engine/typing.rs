@@ -6,9 +6,7 @@ use super::correction::Offer;
 use super::{Action, Engine, Phase};
 use crate::context::field::FieldKey;
 use crate::text::continue_window;
-use crate::{
-    Correction, FieldSnapshot, SignOff, SkipReason, TriggerMode, check, next_word, split_partial,
-};
+use crate::{Correction, FieldSnapshot, SignOff, SkipReason, check, next_word, split_partial};
 
 fn is_grapheme_boundary(text: &str, index: usize) -> bool {
     index == text.len() || text.grapheme_indices(true).any(|(start, _)| start == index)
@@ -137,10 +135,8 @@ impl Engine {
     }
 
     fn warmable(&self, field: &FieldSnapshot) -> bool {
-        self.config.trigger_mode == TriggerMode::Auto
-            && field.placement.is_some()
+        self.autosuggestible(field)
             && matches!(self.eligible(field), Ok(()) | Err(SkipReason::TooShort))
-            && !self.ignores.is_paused(&field.app)
     }
 
     fn insert_pending(&mut self, field: &FieldSnapshot) -> bool {

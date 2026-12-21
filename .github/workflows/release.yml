@@ -100,10 +100,17 @@ jobs:
 
   linux:
     uses: ./.github/workflows/linux-package.yml
+    with:
+      cache: false
 
   macos:
     if: ${{ vars.PITH_MACOS_RELEASE == 'true' }}
     uses: ./.github/workflows/macos-package.yml
+    with:
+      cache: false
+    secrets:
+      MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+      MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
 
   aur:
     needs: [build, linux]
@@ -280,4 +287,3 @@ jobs:
           git commit -am "Scoop bucket to $VERSION"
           git push origin "$branch"
           gh pr create --head "$branch" --title "Scoop bucket to $VERSION" --body "Points \`bucket/pith.json\` at the $VERSION portable zip."
-          gh pr merge "$branch" --squash --delete-branch

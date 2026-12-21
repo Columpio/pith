@@ -8,16 +8,14 @@ use windows::Win32::Globalization::{
     CORRECTIVE_ACTION_GET_SUGGESTIONS, CORRECTIVE_ACTION_REPLACE, ISpellChecker,
     ISpellCheckerFactory, ISpellingError, SpellCheckerFactory,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::field::faults::Faults;
 use crate::field::language::input_language;
-use crate::system::wide::wide;
+use crate::host::com::Apartment;
+use crate::host::wide::wide;
 
 const WARM_UP_WORD: &str = "teh";
 const SLOW_CHECK: Duration = Duration::from_millis(300);
@@ -52,22 +50,6 @@ impl Speller {
             language,
             word,
         });
-    }
-}
-
-struct Apartment;
-
-impl Apartment {
-    fn enter() -> Option<Self> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .is_ok()
-            .then_some(Self)
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
     }
 }
 
@@ -153,7 +135,7 @@ fn warm_up(checker: &ISpellChecker) {
 }
 
 fn serve(queue: Receiver<Check>, faults: &Faults, on_result: impl Fn(u64, Spelling)) {
-    let apartment = Apartment::enter();
+    let apartment = Apartment::multithreaded().ok();
     if apartment.is_none() {
         log("spell checking unavailable: COM did not start");
     }
@@ -165,7 +147,7 @@ fn serve(queue: Receiver<Check>, faults: &Faults, on_result: impl Fn(u64, Spelli
     }
     while let Ok(request) = queue.recv() {
         let started = Instant::now();
-        std::thread::sleep(faults.spell_delay());
+        faults.pause_spelling();
         let spelling = match apartment {
             Some(_) => checkers.spelling(&request.language, &request.word),
             None => Spelling::Correct,

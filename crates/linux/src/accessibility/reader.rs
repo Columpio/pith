@@ -15,13 +15,14 @@ use zbus::Connection;
 
 use super::consent::{Consent, Lease};
 use super::field::{Space, read};
-use super::focus::{Effect, Focus, Tracker};
+use super::focus::{Effect, Focus, Tracker, coalesce};
 use super::insert::insert;
 use super::settle::Settling;
 use crate::bounded::{Bounded, STARTUP_DEADLINE, bounded, stop_requested, within};
 use crate::error::ReaderError;
 use pith_shell::{
-    Fault, Fields, Frames, Held, InsertError, Inserted, Monitors, Quit, Reading, Report, Target,
+    Command, Fault, Fields, Frames, Held, InsertError, Inserted, Monitors, Pending, Quit, Reading,
+    Report, Target,
 };
 
 const READ_ATTEMPTS: usize = 3;
@@ -29,12 +30,6 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
 const SPAWN_POLL: Duration = Duration::from_millis(100);
 
 pub type ReportCallback = Box<dyn Fn(Result<Report, Fault>) + Send>;
-
-enum Command {
-    Read(u64),
-    Insert(String, Target),
-    Config(Box<Config>),
-}
 
 pub struct Reader {
     stop: Sender<()>,
@@ -76,30 +71,6 @@ enum Next {
     Stopped,
     Closed,
 }
-
-#[derive(Default)]
-struct Pending {
-    config: Option<Config>,
-    changed: bool,
-    report: bool,
-    served: Option<u64>,
-    inserts: Vec<(String, Target)>,
-}
-
-impl Pending {
-    fn command(&mut self, command: Command) {
-        match command {
-            Command::Read(id) => {
-                self.changed = true;
-                self.served = Some(self.served.map_or(id, |served| served.max(id)));
-            }
-            Command::Insert(text, target) => self.inserts.push((text, target)),
-            Command::Config(config) => self.config = Some(*config),
-        }
-    }
-}
-
-const NO_PRESS: u64 = 0;
 
 impl Reader {
     pub fn spawn(
@@ -152,10 +123,12 @@ impl Reader {
                 Err(RecvTimeoutError::Disconnected) => return Err(ReaderError::Stopped),
                 Err(RecvTimeoutError::Timeout) if quit.is_requested() => {
                     stop.close();
+                    let _ = thread.join();
                     return Err(ReaderError::Stopped);
                 }
                 Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
                     stop.close();
+                    let _ = thread.join();
                     return Err(ReaderError::StartupTimedOut);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -170,7 +143,7 @@ impl Fields for Reader {
     }
 
     fn refresh(&self) {
-        let _ = self.commands.try_send(Command::Read(NO_PRESS));
+        let _ = self.commands.try_send(Command::refresh());
     }
 
     fn insert(&self, text: String, target: Target) {
@@ -178,9 +151,7 @@ impl Fields for Reader {
     }
 
     fn set_config(&self, config: &Config) {
-        let _ = self
-            .commands
-            .try_send(Command::Config(Box::new(config.clone())));
+        let _ = self.commands.try_send(Command::config(config));
     }
 }
 
@@ -242,13 +213,15 @@ impl Session {
         let mut config = self.config.clone();
         loop {
             let mut pending = Pending::default();
+            let mut reread = false;
+            let mut report = false;
             let mut batch = Vec::new();
             match next(&mut events, control, settling.due).await {
                 Next::Event(event) => batch.push(*event),
                 Next::Command(command) => pending.command(command),
                 Next::Settle => {
-                    pending.changed = true;
-                    pending.report = settling.take_forced();
+                    reread = true;
+                    report = settling.take_forced();
                 }
                 Next::Stopped => return Exit::Stopped,
                 Next::Closed => return Exit::BusClosed,
@@ -264,16 +237,17 @@ impl Session {
             }
             if let Some(replacement) = pending.config.take() {
                 config = replacement;
-                pending.changed = true;
+                reread = true;
             }
-            for event in batch {
+            reread |= pending.forced;
+            for event in coalesce(batch) {
                 match tracker.apply(bus, &control.stopped, event).await {
-                    Effect::Changed => pending.changed = true,
+                    Effect::Changed => reread = true,
                     Effect::Unchanged => {}
                     Effect::Stopped => return Exit::Stopped,
                 }
             }
-            pending.changed |= tracker.loss_pending();
+            reread |= tracker.loss_pending();
             for (text, target) in std::mem::take(&mut pending.inserts) {
                 let outcome = match tracker.focus_mut() {
                     Some(focus) => {
@@ -292,20 +266,25 @@ impl Session {
                     settling.recheck();
                 }
                 on_report(Ok(Report::Inserted(outcome)));
-                pending.changed = true;
-                pending.report = true;
+                reread = true;
+                report = true;
             }
-            if !pending.changed {
+            if !reread {
                 continue;
             }
-            tracker.settle_loss(bus, self.held.is_held()).await;
-            let works = self.desktop.work_areas();
-            let space = match &self.frames {
-                Some(frames) => Space::Window(frames.focused()),
-                None => Space::Screen,
-            };
+            if let Effect::Stopped = tracker
+                .settle_loss(bus, &control.stopped, self.held.is_held())
+                .await
+            {
+                return Exit::Stopped;
+            }
             let reading = match tracker.focus_mut() {
                 Some(focus) if config.enabled => {
+                    let works = self.desktop.work_areas();
+                    let space = match &self.frames {
+                        Some(frames) => Space::Window(frames.focused()),
+                        None => Space::Screen,
+                    };
                     match snapshot(bus, &control.stopped, focus, &config, &works, space).await {
                         Some(reading) => reading,
                         None => return Exit::Stopped,
@@ -315,7 +294,7 @@ impl Session {
             };
             let changed = last.as_ref() != Some(&reading);
             settling.observe(&reading, changed, tracker.loss_pending());
-            if changed || pending.report || pending.served.is_some() {
+            if changed || report || pending.served.is_some() {
                 last = Some(reading.clone());
                 on_report(Ok(Report::Reading(reading, pending.served)));
             }

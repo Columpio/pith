@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use super::link::MAX_LINK_CHARS;
 use super::{DAY, Entry, Kind, MAX_ENTRIES, RETENTION_DAYS};
-use crate::config::stored::{
-    ASIDE_KEPT, FUTURE_SLACK, erase_owned, expire_asides, open_sealed, remove_asides, remove_live,
-    save_sealed,
+use crate::files::{
+    ASIDE_KEPT, FUTURE_SLACK, check_version, erase_owned, expire_asides, lenient, open_sealed,
+    remove_asides, remove_live, save_sealed,
 };
-use crate::style::Vault;
+use crate::vault::Vault;
 
 const VERSION: u32 = 1;
 const MAX_BYTES: usize = 384 * 1024;
@@ -18,9 +18,9 @@ struct Document {
     version: u32,
     #[serde(default)]
     calendar: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     synced: Vec<Synced>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     entry: Vec<Entry>,
 }
 
@@ -41,9 +41,7 @@ pub struct SourceStore {
 
 fn parse(source: &str) -> Result<Document, String> {
     let document: Document = toml_edit::de::from_str(source).map_err(|error| error.to_string())?;
-    if document.version != VERSION {
-        return Err(format!("unknown sources version {}", document.version));
-    }
+    check_version(document.version, VERSION, "sources")?;
     Ok(document)
 }
 

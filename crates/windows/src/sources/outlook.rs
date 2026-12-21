@@ -8,8 +8,8 @@ use windows::Win32::System::Com::{CLSIDFromProgID, IDispatch};
 use windows::Win32::System::Ole::GetActiveObject;
 use windows::core::{IUnknown, Interface, PCWSTR, w};
 
-use super::dispatch::{Apartment, Obj, Val};
-use crate::system::clock::{DAY, systemtime_of};
+use super::dispatch::{Obj, Val, enter_apartment};
+use crate::host::clock::{DAY, systemtime_of};
 
 const CALENDAR_FOLDER: i32 = 9;
 const INBOX_FOLDER: i32 = 6;
@@ -209,7 +209,7 @@ fn mail(
 }
 
 pub fn read(now: i64, zone: Zone<'_>) -> Result<Vec<SourceEntry>, String> {
-    let _apartment = Apartment::enter()?;
+    let _apartment = enter_apartment()?;
     let session = running()?.get("Session")?.obj()?;
     let mut found = appointments(&session, now, zone)?;
     found.extend(mail(

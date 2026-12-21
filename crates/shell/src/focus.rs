@@ -6,7 +6,7 @@ use pith_core::{
 use crate::field::Reading;
 
 const CARET_WIDTH: i32 = 1;
-const TEAR_RETRIES: usize = 2;
+pub const TEAR_RETRIES: usize = 2;
 const ASTRAL_FILLER: char = '\u{feff}';
 const FIRST_ASTRAL: char = '\u{10000}';
 
@@ -24,6 +24,9 @@ pub trait Focused {
     fn pid(&self) -> u32;
     fn role(&self) -> Role;
     fn position(&self) -> Option<(i32, i32)>;
+    fn position_without_text(&self) -> Option<(i32, i32)> {
+        self.position()
+    }
     fn text(&self, start: i32, end: i32) -> Option<String>;
     fn glyph(&self, offset: i32) -> Option<Rect>;
     fn element(&self) -> Option<Rect>;
@@ -38,7 +41,7 @@ struct View {
     surrounding: Option<Surrounding>,
 }
 
-fn without_astral_fillers(text: &str) -> String {
+pub fn without_astral_fillers(text: &str) -> String {
     let mut previous = None;
     text.chars()
         .filter(|&c| {
@@ -49,18 +52,38 @@ fn without_astral_fillers(text: &str) -> String {
         .collect()
 }
 
-fn around_caret(
-    field: &impl Focused,
-    caret: i32,
-    count: i32,
-    lookback: usize,
-) -> Option<(Surrounding, Option<(i32, i32)>)> {
+pub fn around_bounds(caret: i32, count: i32, lookback: usize) -> (i32, i32) {
     let start = caret
         .saturating_sub(i32::try_from(lookback).unwrap_or(i32::MAX))
         .max(0);
     let end = caret
         .saturating_add(i32::try_from(AFTER_CHARS).unwrap_or(i32::MAX))
         .min(count);
+    (start, end)
+}
+
+pub fn trailing_edge(glyph: Rect) -> Rect {
+    Rect {
+        x: glyph.x.saturating_add(glyph.width),
+        width: CARET_WIDTH,
+        ..glyph
+    }
+}
+
+pub fn leading_edge(glyph: Rect) -> Rect {
+    Rect {
+        width: CARET_WIDTH,
+        ..glyph
+    }
+}
+
+fn around_caret(
+    field: &impl Focused,
+    caret: i32,
+    count: i32,
+    lookback: usize,
+) -> Option<(Surrounding, Option<(i32, i32)>)> {
+    let (start, end) = around_bounds(caret, count, lookback);
     let surrounding = Surrounding {
         before: without_astral_fillers(&field.text(start, caret)?),
         after: without_astral_fillers(&field.text(caret, end)?),
@@ -68,11 +91,18 @@ fn around_caret(
     Some((surrounding, field.position()))
 }
 
+fn position_of(field: &impl Focused, redacted: bool) -> Option<(i32, i32)> {
+    let (caret, count) = if redacted {
+        field.position_without_text()
+    } else {
+        field.position()
+    }
+    .filter(|(caret, count)| *caret >= 0 && *count >= 0)?;
+    Some((caret.min(count), count))
+}
+
 fn view(field: &impl Focused, redacted: bool, lookback: usize) -> Option<View> {
-    let (mut caret, mut count) = field
-        .position()
-        .filter(|(caret, count)| *caret >= 0 && *count >= 0)?;
-    caret = caret.min(count);
+    let (mut caret, mut count) = position_of(field, redacted)?;
     if redacted {
         return Some(View {
             caret,
@@ -94,8 +124,7 @@ fn view(field: &impl Focused, redacted: bool, lookback: usize) -> Option<View> {
             return None;
         }
         retries += 1;
-        (caret, count) = field.position()?;
-        caret = caret.min(count);
+        (caret, count) = position_of(field, redacted)?;
     }
 }
 
@@ -109,20 +138,19 @@ pub fn caret_rect(
         && !previous_breaks_line
         && let Some(last) = field.glyph(caret - 1)
     {
-        return Some(Rect {
-            x: last.x.saturating_add(last.width),
-            width: CARET_WIDTH,
-            ..last
-        });
+        return Some(trailing_edge(last));
     }
     if caret < count {
-        let next = field.glyph(caret)?;
-        return Some(Rect {
-            width: CARET_WIDTH,
-            ..next
-        });
+        return field.glyph(caret).map(leading_edge);
     }
     None
+}
+
+pub fn is_readable(field: &impl Focused, config: &Config) -> bool {
+    let is_password = field.role() == Role::Password;
+    field
+        .app()
+        .is_some_and(|app| !is_redacted(config, Some(&app), is_password))
 }
 
 pub fn read_focused(

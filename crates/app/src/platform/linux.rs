@@ -3,11 +3,12 @@ use std::process::ExitCode;
 
 use pith_core::{Config, Diagnostics, init_log, log, log_panics};
 use pith_linux::{
-    APPS, Autostart, Consent, Inbound, Inbox, Options, Start, hardware, install_gnome_extension,
-    os_name, run, single_instance, unsupported_session,
+    APPS, Autostart, Consent, Options, hardware, install_gnome_extension, os_name, run,
+    single_instance, unsupported_session,
 };
+use pith_shell::{Inbound, Inbox, Start};
 
-use crate::hooks;
+use crate::e2e_flags;
 use crate::setup::{Cli, Extra, Paths, Roots, WorkerMessage, load_config, recommend, spawn_worker};
 
 const ALLOW_ACCESSIBILITY: &str = "--allow-accessibility";
@@ -85,7 +86,7 @@ fn gnome_extension() -> Result<(), String> {
 
 fn start() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let cli = Cli::parse(&args, &[FLAGS, hooks::FLAGS])?;
+    let cli = Cli::parse(&args, &[FLAGS, e2e_flags::FLAGS])?;
     if cli.has(DIAGNOSTICS) {
         return diagnostics();
     }
@@ -97,16 +98,22 @@ fn start() -> Result<(), String> {
     }
     let roots = Roots::resolve(|_| false)?;
     let paths = Paths::of(&roots);
+    let (inbox, receiver) = Inbox::channel();
+    let instance =
+        single_instance(inbox.clone()).map_err(|error| format!("single instance: {error}"));
+    if matches!(instance, Ok(None)) {
+        eprintln!("another instance is running, asked it to open its settings");
+        return Ok(());
+    }
     init_log(&paths.log);
     log_panics();
+    let instance = instance?;
+    if let Some(reason) = instance.as_ref().and_then(|held| held.unchecked()) {
+        log(&format!(
+            "single instance not checked, running alone: {reason}"
+        ));
+    }
     let config = load_config(&paths.config, &cli, &APPS)?;
-    let (inbox, receiver) = Inbox::channel();
-    let Some(_instance) =
-        single_instance(inbox.clone()).map_err(|error| format!("single instance: {error}"))?
-    else {
-        log("another instance is running, asked it to open its settings");
-        return Ok(());
-    };
     let recommended = recommend(hardware());
     let mut options = Options::new(
         cli.has(ALLOW_ACCESSIBILITY).then(Consent::granted),
@@ -114,7 +121,7 @@ fn start() -> Result<(), String> {
         recommended,
     );
     options.data_dir = Some(roots.data.clone());
-    hooks::apply(&cli, &mut options)?;
+    e2e_flags::apply(&cli, &mut options)?;
     options.autostart = if roots.portable {
         None
     } else {
@@ -140,7 +147,7 @@ fn start() -> Result<(), String> {
         });
     });
     log("pith starting");
-    run(config, worker, inbox, receiver, options).map_err(|error| error.to_string())
+    run(config, Box::new(worker), inbox, receiver, options).map_err(|error| error.to_string())
 }
 
 pub fn launch() -> ExitCode {

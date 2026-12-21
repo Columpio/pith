@@ -6,7 +6,7 @@ use crate::context::expand::expansion;
 use crate::context::field::FieldKey;
 use crate::text::shorthand::RoughNote;
 use crate::text::typo::Finished;
-use crate::{Completion, Correction, FieldSnapshot, Spelling, StopReason, TriggerMode, check};
+use crate::{Completion, Correction, FieldSnapshot, Spelling, StopReason};
 
 const MAX_SPELL_WAIT_MS: u64 = 1_000;
 const MAX_REPLACE_WAIT_MS: u64 = 3_000;
@@ -74,11 +74,7 @@ impl Engine {
             return false;
         };
         let wanted = self.config.typo_fix
-            && self.replacing.is_none()
-            && self.config.trigger_mode == TriggerMode::Auto
-            && field.placement.is_some()
-            && check(field, &self.config).is_ok()
-            && !self.ignores.is_paused(&field.app)
+            && self.autosuggestible_by_check(field)
             && !self.declined.contains(finished.word());
         if !wanted {
             return false;

@@ -21,6 +21,10 @@ on:
         type: string
         default: ""
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -47,7 +51,7 @@ jobs:
           path: ${{ runner.temp }}\pith-model
           key: model-${{ hashFiles('crates/core/src/config/catalog.rs') }}
       - name: Build the harness
-        run: cargo build --locked --release -p pith-windows --example e2e
+        run: cargo build --locked --release -p pith-windows --example e2e --features testing
       - name: Prepare the machine
         shell: pwsh
         run: |
