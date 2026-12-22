@@ -9,6 +9,7 @@ import tempfile
 import time
 
 import harness
+import portal
 
 CI_FLAG = "--ci-runner"
 SESSION_FLAG = "PITH_E2E_WAYLAND"
@@ -21,12 +22,22 @@ GHOST_REACH = 30
 GHOST_SECONDS = 20.0
 KEYS_SECONDS = 15.0
 SETTLE_SECONDS = 1.0
+KEYMAP_MS = "150"
 POLL_SECONDS = 0.1
 CARET_OFFSET = 20
 CARET_TOP = 60
 CARET_HEIGHT = 20
 GHOST_WIDTH = 360
 SHOTS_ENV = "PITH_E2E_SHOTS"
+SCHEME_CARET = "100,500,1,20"
+SCHEME_REGION = {"x": 100, "y": 500, "width": GHOST_WIDTH, "height": CARET_HEIGHT}
+BRIGHT_INK = 0.3
+SCHEMES = (
+    (1, "the dark scheme draws light ink", True),
+    (2, "the light scheme draws dark ink", False),
+    (0, "no preference draws dark ink", False),
+    (None, "no portal draws dark ink", False),
+)
 
 
 def require_session():
@@ -79,12 +90,12 @@ def fixture_window():
 
 def type_text(text):
     require_session()
-    subprocess.run(["wtype", "-d", "40", "--", text], check=True)
+    subprocess.run(["wtype", "-s", KEYMAP_MS, "-d", "40", "--", text], check=True)
 
 
 def press(key):
     require_session()
-    subprocess.run(["wtype", "-k", key], check=True)
+    subprocess.run(["wtype", "-s", KEYMAP_MS, "-k", key, "-s", KEYMAP_MS], check=True)
 
 
 def crop(region, path):
@@ -99,6 +110,16 @@ def differs(before, after):
         text=True,
     )
     return int(float(compared.stderr.split()[0])) > 0
+
+
+def peak(path):
+    measured = subprocess.run(
+        ["convert", str(path), "-colorspace", "Gray", "-format", "%[fx:maxima]", "info:"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return float(measured.stdout)
 
 
 def screenshot(name):
@@ -216,6 +237,53 @@ def ghost_rows(binary):
     return rows
 
 
+def scheme_rows(binary):
+    rows = []
+    for scheme, label, bright in SCHEMES:
+        settings = None
+        if scheme is not None:
+            settings = portal.Settings(scheme)
+            if not wait_for(
+                lambda: portal.owned(settings.connection, portal.SERVICE), harness.WAIT_SECONDS
+            ):
+                rows.append(("Appearance", label, False, "the portal stand-in did not start"))
+                settings.stop()
+                continue
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                shown = pathlib.Path(scratch) / "shown.png"
+                process = subprocess.Popen(
+                    [binary, "inline", SCHEME_CARET, GHOST_TEXT],
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    ready = process.stderr.readline().strip() == "shown"
+                    time.sleep(SETTLE_SECONDS)
+                    crop(SCHEME_REGION, shown)
+                    screenshot(f"scheme-{scheme}")
+                    brightest = peak(shown)
+                    rows.append(
+                        (
+                            "Appearance",
+                            label,
+                            ready and (brightest > BRIGHT_INK) == bright,
+                            f"ready={ready} brightest pixel {brightest:.2f}",
+                        )
+                    )
+                finally:
+                    process.kill()
+                    process.wait()
+        finally:
+            if settings is not None:
+                settings.stop()
+                wait_for(
+                    lambda: not portal.owned(settings.connection, portal.SERVICE),
+                    harness.WAIT_SECONDS,
+                )
+    return rows
+
+
 class Keys:
     def __init__(self, binary, mode):
         self.process = subprocess.Popen(
@@ -251,6 +319,7 @@ def keys_rows(binary, probe_binary):
                 press("Tab")
                 seen = wait_for(lambda: keys.process.stdout.readline().strip(), KEYS_SECONDS)
                 released = wait_for(lambda: keys.process.stdout.readline().strip(), KEYS_SECONDS)
+                time.sleep(SETTLE_SECONDS)
                 type_text("x")
                 after = probe.wait(lambda snapshot: snapshot["before"].endswith("x"))
                 text = after["before"] if after else None
@@ -277,6 +346,37 @@ def keys_rows(binary, probe_binary):
     return rows
 
 
+def killed_rows(binary, probe_binary):
+    with fixture() as app:
+        if app.window is None:
+            return [("Keys", "killed pith", False, "no window in the sway tree")]
+        probe = harness.Probe(probe_binary, "--allow-accessibility")
+        keys = Keys(binary, "consume")
+        try:
+            if not keys.ready:
+                return [("Keys", "killed pith: tab is bound", False, "keys example did not bind tab")]
+            probe.wait(lambda snapshot: snapshot["before"] == "")
+            keys.process.kill()
+            keys.process.wait()
+            press("Tab")
+            time.sleep(SETTLE_SECONDS)
+            press("Tab")
+            type_text("x")
+            after = probe.wait(lambda snapshot: snapshot["before"].endswith("x"))
+            text = after["before"] if after else None
+            return [
+                (
+                    "Keys",
+                    "a killed pith leaves one dead tab and then gives it back",
+                    text is not None and text.count(TAB) == 1,
+                    f"field text {text!r}",
+                )
+            ]
+        finally:
+            keys.stop()
+            probe.stop()
+
+
 def refusal_rows(binary):
     rows = []
     gone = subprocess.run(
@@ -295,6 +395,17 @@ def refusal_rows(binary):
     )
     supported = subprocess.run([binary], capture_output=True, text=True).stdout.strip()
     rows.append(("Refusal", "sway is supported", supported == "supported", supported))
+    bare = subprocess.run(
+        [binary], env=dict(os.environ, PATH=""), capture_output=True, text=True
+    ).stdout.strip()
+    rows.append(
+        (
+            "Refusal",
+            "a missing dbus-send is named",
+            "dbus-send is not installed" in bare,
+            bare,
+        )
+    )
     return rows
 
 
@@ -307,11 +418,14 @@ def main():
     parser.add_argument("--keys", required=True)
     parser.add_argument("--support", required=True)
     options = parser.parse_args()
+    portal.loop()
     rows = []
     rows += refusal_rows(options.support)
     rows += probe_rows(options.probe)
     rows += ghost_rows(options.ghost)
+    rows += scheme_rows(options.ghost)
     rows += keys_rows(options.keys, options.probe)
+    rows += killed_rows(options.keys, options.probe)
     harness.report(rows)
     sys.exit(0 if all(ok is not False for _, _, ok, _ in rows) else 1)
 
