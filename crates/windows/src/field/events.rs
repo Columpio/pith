@@ -10,6 +10,9 @@ use crate::field::reader::Changes;
 
 type Leave = Box<dyn Fn() + Send>;
 
+pub(crate) static COUNTS: [std::sync::atomic::AtomicU32; 4] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
 static TARGET: Mutex<Option<Changes>> = Mutex::new(None);
 static LEAVE: Mutex<Option<Leave>> = Mutex::new(None);
 
@@ -40,7 +43,7 @@ unsafe extern "system" fn on_event(
     object: i32,
     _child: i32,
     _thread: u32,
-    _time: u32,
+    time: u32,
 ) {
     let window_moved = event == EVENT_OBJECT_LOCATIONCHANGE
         && object == OBJID_WINDOW.0
@@ -55,6 +58,18 @@ unsafe extern "system" fn on_event(
         && unsafe { GetAncestor(hwnd, GA_ROOT) != GetForegroundWindow() }
     {
         return;
+    }
+    let kind = match event {
+        EVENT_OBJECT_VALUECHANGE => Some(0),
+        EVENT_OBJECT_TEXTSELECTIONCHANGED => Some(1),
+        EVENT_OBJECT_LOCATIONCHANGE if !window_moved => Some(2),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        COUNTS[kind].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let late =
+            unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(time);
+        COUNTS[3].fetch_max(late, std::sync::atomic::Ordering::SeqCst);
     }
     if window_moved {
         if let Ok(guard) = TARGET.lock()

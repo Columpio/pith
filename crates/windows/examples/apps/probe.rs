@@ -819,6 +819,26 @@ fn exercise(
             clipboard.map(|text| tail(&text, TAIL_CHARS))
         ));
     }
+    for round in 0..6 {
+        eprintln!("ROUND {round} type");
+        type_text(" I will bring the printed copies to the meeting room before noon on Friday.");
+        rig.settle(ACCEPT_SETTLE);
+        eprintln!("ROUND {round} paste");
+        set_clipboard_text(" The garden shed needs a new roof before the rain starts in autumn.");
+        chord(
+            VK_CONTROL,
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_V,
+        );
+        rig.settle(ACCEPT_SETTLE);
+        eprintln!("ROUND {round} mixed");
+        type_text(" Note: ");
+        chord(
+            VK_CONTROL,
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_V,
+        );
+        type_text(" and more. ");
+        rig.settle(ACCEPT_SETTLE);
+    }
 }
 
 pub fn run_case(rig: &mut Rig, target: &Target, case: Case, out: &Path) -> Row {

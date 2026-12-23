@@ -359,6 +359,8 @@ fn serve(
     let mut first = true;
     let mut errors = 0;
     let mut settling = 0;
+    let mut counted = [0u32; 3];
+    let mut read_at = Instant::now();
     loop {
         let started = Instant::now();
         let settle_end = (settling > 0).then(|| started + SETTLE_PAUSE);
@@ -477,6 +479,28 @@ fn serve(
             Ok(snapshot) => {
                 read_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 errors = 0;
+                let now: [u32; 3] =
+                    std::array::from_fn(|i| crate::field::events::COUNTS[i].load(Ordering::SeqCst));
+                let late = crate::field::events::COUNTS[3].swap(0, Ordering::SeqCst);
+                let size = |s: &Option<FieldSnapshot>| {
+                    s.as_ref().map_or(0, |s| s.before.chars().count() as i64)
+                };
+                let delta = size(&snapshot) - size(&last);
+                if delta != 0 {
+                    pith_core::log(&format!(
+                        "EDIT {:?} delta={delta} value={} selection={} caret={} late={late} gap={} read={}",
+                        std::thread::current().id(),
+                        now[0] - counted[0],
+                        now[1] - counted[1],
+                        now[2] - counted[2],
+                        read_at.elapsed().as_millis(),
+                        started.elapsed().as_millis()
+                    ));
+                }
+                if delta != 0 || snapshot != last {
+                    counted = now;
+                }
+                read_at = Instant::now();
                 snapshot
             }
             Err(_) if errors + 1 < MAX_READ_ERRORS && served.is_none() => {
