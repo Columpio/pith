@@ -19,6 +19,7 @@ const PARTIAL_TAG_CHARS: usize = 8;
 const RANGE_HEADER: &str = "Range";
 const CONTENT_RANGE_HEADER: &str = "Content-Range";
 const RANGE_UNIT: &str = "bytes=";
+const WEB_PAGE: &str = "text/html";
 const CONTENT_RANGE_UNIT: &str = "bytes ";
 const PARTIAL_CONTENT: u16 = 206;
 const REQUEST_TIMEOUT: u16 = 408;
@@ -108,7 +109,9 @@ pub fn downloaded(dir: &Path) -> Vec<ModelPreset> {
 pub fn partly_downloaded(dir: &Path) -> Vec<ModelPreset> {
     ModelPreset::ALL
         .into_iter()
-        .filter(|preset| partial_path(preset.spec(), dir).is_file())
+        .filter(|preset| {
+            fs::metadata(partial_path(preset.spec(), dir)).is_ok_and(|m| m.is_file() && m.len() > 0)
+        })
         .collect()
 }
 
@@ -217,7 +220,7 @@ fn network_fault(error: ureq::Error) -> Fault {
         ureq::Error::StatusCode(code) if is_passing_status(code) => Fault::resumable(format!(
             "{BUSY_SERVER} (error {code}). Try again in a few minutes."
         )),
-        ureq::Error::StatusCode(code) => Fault::damaged(format!(
+        ureq::Error::StatusCode(code) => Fault::halted(format!(
             "Hugging Face refused the download (error {code}). The model file may have moved, so check for a newer Pith."
         )),
         ureq::Error::Rustls(_) | ureq::Error::Tls(_) => Fault::halted(UNTRUSTED),
@@ -397,6 +400,13 @@ fn first_byte(header: &str) -> Option<u64> {
         .ok()
 }
 
+fn is_web_page(response: &Response<ureq::Body>) -> bool {
+    response
+        .body()
+        .mime_type()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(WEB_PAGE))
+}
+
 fn accepted_start(
     response: &Response<ureq::Body>,
     spec: &ModelSpec,
@@ -405,7 +415,8 @@ fn accepted_start(
     let length = response.body().content_length();
     if response.status().as_u16() != PARTIAL_CONTENT {
         return match length {
-            Some(length) if length != spec.bytes => Err(Fault::damaged(WRONG_SIZE)),
+            Some(length) if length != spec.bytes => Err(Fault::halted(WRONG_SIZE)),
+            None if is_web_page(response) => Err(Fault::halted(WRONG_SIZE)),
             _ => Ok(0),
         };
     }
