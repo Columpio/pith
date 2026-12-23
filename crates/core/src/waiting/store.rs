@@ -6,10 +6,10 @@ use crate::files::{
     ASIDE_KEPT, FUTURE_SLACK, check_version, erase_owned, expire_asides, lenient, open_sealed,
     remove_live, save_sealed,
 };
+use crate::memory::RETENTION;
 use crate::vault::Vault;
 
 const VERSION: u32 = 1;
-const KEEP_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_MARKS: usize = 1000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,7 +100,7 @@ impl WaitingStore {
     }
 
     fn trim(&mut self, now: u64) {
-        let oldest = now.saturating_sub(KEEP_SECS);
+        let oldest = now.saturating_sub(RETENTION.as_secs());
         let newest = now.saturating_add(FUTURE_SLACK.as_secs());
         let before = self.marks.len();
         self.marks
